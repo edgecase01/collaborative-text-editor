@@ -1,4 +1,7 @@
 import * as documentService from "../services/documentService.js";
+import * as roomService from "../services/roomService.js";
+import * as roomManager from "../websocket/roomManager.js";
+import * as documentManager from "../websocket/documentManager.js";
 
 export async function getAllDocuments(req, res) {
   const docs = await documentService.getDocumentsForRoom(req.params.roomCode);
@@ -12,7 +15,12 @@ export async function getDocument(req, res) {
 
 export async function createDocument(req, res) {
   const { title, content } = req.body || {};
-  const newDoc = await documentService.createDocumentInRoom(req.params.roomCode, title, content);
+  const roomCode = roomService.normalizeRoomCode(req.params.roomCode);
+  const newDoc = await documentService.createDocumentInRoom(roomCode, title, content);
+
+  const clientId = req.get("x-client-id") || null;
+  roomManager.broadcastToRoom(roomCode, "DOCUMENT_CREATED", { roomCode, document: newDoc }, clientId);
+
   return res.status(201).json(newDoc);
 }
 
@@ -23,6 +31,13 @@ export async function updateDocument(req, res) {
 }
 
 export async function deleteDocument(req, res) {
-  const result = await documentService.deleteDocumentInRoom(req.params.roomCode, req.params.id);
+  const roomCode = roomService.normalizeRoomCode(req.params.roomCode);
+  const docId = Number(req.params.id);
+  const result = await documentService.deleteDocumentInRoom(roomCode, docId);
+
+  await documentManager.evictDocument(docId);
+  const clientId = req.get("x-client-id") || null;
+  roomManager.broadcastToRoom(roomCode, "DOCUMENT_DELETED", { roomCode, documentId: docId }, clientId);
+
   return res.status(200).json(result);
 }
