@@ -803,3 +803,47 @@ html, body, #root {
   color: var(--text-muted);
   line-height: 1.5;
 }
+
+.join-room-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.inline-error {
+  font-size: 12px;
+  color: var(--status-offline, #f87171);
+}
+
+.room-state-screen {
+  height: 100vh;
+  width: 100vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  padding: 20px;
+}
+
+.room-state-card {
+  width: 380px;
+  max-width: 92vw;
+  background-color: var(--bg-modal);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.4);
+}
+
+.room-state-card h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.full-width-btn {
+  justify-content: center;
+  width: 100%;
+}
