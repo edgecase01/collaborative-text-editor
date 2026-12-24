@@ -1,8 +1,11 @@
 import express from "express";
 import cors from "cors";
+import cookieParser from "cookie-parser";
 import http from "http";
+import authRouter from "./routes/authRouter.js";
 import roomRouter from "./routes/roomRouter.js";
 import errorHandler from "./middleware/errorHandler.js";
+import { attachUser } from "./middleware/authMiddleware.js";
 import { checkDbConnection } from "./config/db.js";
 import { initWebSocketServer } from "./websocket/websocketServer.js";
 
@@ -17,11 +20,15 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN || "http://localhost:5173";
 app.use(
   cors({
     origin: CORS_ORIGIN,
+    credentials: true,
   })
 );
 
 app.use(express.json());
+app.use(cookieParser());
+app.use(attachUser);
 
+app.use("/api/auth", authRouter);
 app.use("/api/rooms", roomRouter);
 
 app.get("/health", async (req, res) => {
