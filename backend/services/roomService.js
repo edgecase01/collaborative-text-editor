@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import * as roomRepository from "../repositories/roomRepository.js";
 import * as documentRepository from "../repositories/documentRepository.js";
+import * as historyRepository from "../repositories/historyRepository.js";
 import AppError from "../errors/AppError.js";
 
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -33,11 +34,14 @@ export async function requireRoom(rawCode) {
   return room;
 }
 
-export async function createRoom() {
+export async function createRoom(userId = null) {
   for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt += 1) {
     const roomCode = generateRoomCode();
     try {
       const { room, document } = await roomRepository.createRoomWithDefaultDocument(roomCode);
+      if (userId) {
+        await historyRepository.recordRoomVisit(userId, room.id);
+      }
       return {
         roomCode: room.roomCode,
         createdAt: room.createdAt,
@@ -54,8 +58,11 @@ export async function createRoom() {
   throw new AppError(500, "Failed to generate unique room code");
 }
 
-export async function getRoom(rawCode) {
+export async function getRoom(rawCode, userId = null) {
   const room = await requireRoom(rawCode);
+  if (userId) {
+    await historyRepository.recordRoomVisit(userId, room.id);
+  }
   const documents = await documentRepository.getDocumentsByRoomId(room.id);
   return {
     roomCode: room.roomCode,
