@@ -7,6 +7,7 @@ import Editor from "./components/Editor";
 import StatusBar from "./components/StatusBar";
 import ShareModal from "./components/ShareModal";
 import AuthModal from "./components/AuthModal";
+import AiChatPanel from "./components/AiChatPanel";
 import {
   computeOperations,
   applyOperations,
@@ -37,6 +38,8 @@ function App() {
   const [peerCount, setPeerCount] = useState(1);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [isAiOpen, setIsAiOpen] = useState(false);
+  const [aiMessages, setAiMessages] = useState([]);
   const [activePanel, setActivePanel] = useState("explorer"); // "explorer" | "history"
   const [user, setUser] = useState(null);
   const [history, setHistory] = useState([]);
@@ -250,6 +253,71 @@ function App() {
     }
   }, [user, activePanel, roomCode, fetchHistory]);
 
+  // Load room AI conversation history when room changes
+  useEffect(() => {
+    if (!roomCode) {
+      setAiMessages([]);
+      return;
+    }
+    let isCancelled = false;
+    async function loadAiMessages() {
+      try {
+        const res = await fetch(`${API_BASE}/api/rooms/${encodeURIComponent(roomCode)}/ai/messages`, {
+          credentials: "include"
+        });
+        if (!isCancelled && res.ok) {
+          const data = await res.json();
+          setAiMessages(Array.isArray(data.messages) ? data.messages : []);
+        }
+      } catch (err) {
+        console.error("Failed to load AI messages:", err);
+      }
+    }
+    loadAiMessages();
+    return () => {
+      isCancelled = true;
+    };
+  }, [roomCode]);
+
+  async function handleAskAi(question, aiSettings) {
+    if (!roomCodeRef.current) return;
+    const headers = {
+      "Content-Type": "application/json",
+      "x-client-id": clientIdRef.current,
+      "x-ai-provider": aiSettings.provider,
+      "x-ai-api-key": aiSettings.apiKey
+    };
+    if (aiSettings.model && aiSettings.model.trim()) {
+      headers["x-ai-model"] = aiSettings.model.trim();
+    }
+
+    const res = await fetch(`${API_BASE}/api/rooms/${encodeURIComponent(roomCodeRef.current)}/ai/ask`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({ question })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || "AI request failed");
+    }
+
+    setAiMessages((prev) => {
+      const next = [...prev];
+      if (data.userMessage && !next.some((m) => m.id === data.userMessage.id)) {
+        next.push(data.userMessage);
+      }
+      if (data.assistantMessage && !next.some((m) => m.id === data.assistantMessage.id)) {
+        next.push({
+          ...data.assistantMessage,
+          sources: Array.isArray(data.sources) ? data.sources : []
+        });
+      }
+      return next;
+    });
+  }
+
   async function handleLogout() {
     try {
       await fetch(`${API_BASE}/api/auth/logout`, {
@@ -441,6 +509,20 @@ function App() {
                 }
               }
               return remaining;
+            });
+            return;
+          }
+
+          if (type === "AI_MESSAGE_CREATED") {
+            if (!payload || payload.roomCode !== roomCodeRef.current || !payload.message) {
+              return;
+            }
+            setAiMessages((prev) => {
+              if (prev.some((m) => m.id === payload.message.id)) return prev;
+              const entry = payload.sources
+                ? { ...payload.message, sources: payload.sources }
+                : payload.message;
+              return [...prev, entry];
             });
             return;
           }
@@ -743,6 +825,8 @@ function App() {
           isConnected={isConnected}
           peerCount={peerCount}
           onOpenShare={() => setIsShareOpen(true)}
+          isAiOpen={isAiOpen}
+          onToggleAi={() => setIsAiOpen((open) => !open)}
         />
 
         <Editor
@@ -762,6 +846,15 @@ function App() {
           onOpenShare={() => setIsShareOpen(true)}
         />
       </main>
+
+      <AiChatPanel
+        isOpen={isAiOpen}
+        onClose={() => setIsAiOpen(false)}
+        roomCode={roomCode}
+        messages={aiMessages}
+        onAsk={handleAskAi}
+        onSelectDocument={handleSelectDocument}
+      />
 
       <ShareModal
         isOpen={isShareOpen}
