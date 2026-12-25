@@ -1,5 +1,5 @@
 import * as authService from "../services/authService.js";
-import { AUTH_COOKIE_NAME, getAuthCookieOptions } from "../config/auth.js";
+import { AUTH_COOKIE_NAME, getAuthCookieOptions, getClearCookieOptions } from "../config/auth.js";
 import AppError from "../errors/AppError.js";
 
 export async function register(req, res) {
@@ -17,7 +17,7 @@ export async function login(req, res) {
 }
 
 export function logout(req, res) {
-  res.clearCookie(AUTH_COOKIE_NAME, { path: "/" });
+  res.clearCookie(AUTH_COOKIE_NAME, getClearCookieOptions());
   return res.status(200).json({ success: true });
 }
 

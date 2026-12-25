@@ -1,9 +1,14 @@
 import { Pool } from "pg";
 
-const poolConfig = process.env.DATABASE_URL
+const databaseUrl = process.env.DATABASE_URL;
+const requiresSsl =
+  process.env.PGSSL === "true" ||
+  (typeof databaseUrl === "string" && databaseUrl.includes("sslmode=require"));
+
+const poolConfig = databaseUrl
   ? {
-      connectionString: process.env.DATABASE_URL,
-      ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : false,
+      connectionString: databaseUrl,
+      ssl: requiresSsl ? { rejectUnauthorized: false } : false,
     }
   : {
       host: process.env.PGHOST || "localhost",
@@ -11,13 +16,14 @@ const poolConfig = process.env.DATABASE_URL
       user: process.env.PGUSER || "postgres",
       password: process.env.PGPASSWORD || "admin",
       database: process.env.PGDATABASE || "mydb",
+      ssl: requiresSsl ? { rejectUnauthorized: false } : false,
     };
 
 const pool = new Pool({
   ...poolConfig,
-  max: Number(process.env.PGPOOL_MAX || 20),
+  max: Number(process.env.PGPOOL_MAX || 10),
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: 15000,
 });
 
 pool.on("error", (err) => {
