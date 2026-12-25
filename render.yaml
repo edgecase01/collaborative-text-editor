@@ -21,3 +21,5 @@ services:
         value: "true"
       - key: COOKIE_SAMESITE
         value: none
+      - key: REDIS_URL
+        sync: false
