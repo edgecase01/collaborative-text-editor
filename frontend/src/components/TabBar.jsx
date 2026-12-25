@@ -1,11 +1,13 @@
-import { FileIcon, UsersIcon, ShareIcon } from "./Icons";
+import { FileIcon, UsersIcon, ShareIcon, SparklesIcon } from "./Icons";
 
 export default function TabBar({
   activeDocument,
   syncStatus,
   isConnected,
   peerCount,
-  onOpenShare
+  onOpenShare,
+  isAiOpen,
+  onToggleAi
 }) {
   if (!activeDocument) return <div className="tab-bar empty" />;
 
@@ -22,6 +24,15 @@ export default function TabBar({
       <div className="tab-bar-spacer" />
 
       <div className="tab-bar-actions">
+        <button
+          className={`share-trigger-btn ${isAiOpen ? "active" : ""}`}
+          onClick={onToggleAi}
+          title="Toggle Room AI Assistant"
+        >
+          <SparklesIcon />
+          <span>AI</span>
+        </button>
+
         {/* Peer Presence & Share Button */}
         <button
           className="share-trigger-btn"

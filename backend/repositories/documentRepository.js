@@ -1,52 +1,98 @@
-let nextId = 2;
+import pool from "../config/db.js";
 
-const documents = [
-  {
-    "id": 0,
-    "title": "getting-started.md",
-    "content": "# Welcome to Collaborative Editor\n\nThis editor uses Operational Transformation (OT) to sync changes in real time.\n\n- Try opening another window or tab.\n- Type simultaneously to see real-time convergence!\n- Create new files using the + button in the left sidebar."
-  },
-  {
-    "id": 1,
-    "title": "notes.txt",
-    "content": "Collaborative Notes\n===================\n- Zero lockups\n- Fast synchronization\n- VS Code-inspired minimal interface"
-  }
-];
+function mapDocumentRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    roomId: Number(row.room_id),
+    title: row.title,
+    content: row.content,
+    revision: Number(row.revision),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
-export async function getAllDocuments() {
-  return documents.map(d => ({
-    id: d.id,
-    title: d.title,
-    content: d.content
-  }));
+export async function getDocumentsByRoomId(roomId) {
+  const result = await pool.query(
+    `SELECT id, room_id, title, content, revision, created_at, updated_at
+     FROM documents
+     WHERE room_id = $1
+     ORDER BY id ASC`,
+    [roomId]
+  );
+  return result.rows.map(mapDocumentRow);
 }
 
 export async function getDocumentByID(id) {
-  const doc = documents.find((doc) => doc.id === id);
-  return doc;
+  const result = await pool.query(
+    `SELECT id, room_id, title, content, revision, created_at, updated_at
+     FROM documents
+     WHERE id = $1`,
+    [id]
+  );
+  return mapDocumentRow(result.rows[0]);
 }
 
-export async function createDocument(title, content = "") {
-  const newDoc = {
-    id: nextId++,
-    title: title || `untitled-${nextId}.txt`,
-    content: content || ""
-  };
-  documents.push(newDoc);
-  return newDoc;
+export async function getDocumentByRoomAndId(roomId, docId) {
+  const result = await pool.query(
+    `SELECT id, room_id, title, content, revision, created_at, updated_at
+     FROM documents
+     WHERE id = $1 AND room_id = $2`,
+    [docId, roomId]
+  );
+  return mapDocumentRow(result.rows[0]);
 }
 
-export async function updateDocumentByID(id, content) {
-  const index = documents.findIndex((doc) => doc.id === id);
-  if (index === -1) return null;
+export async function createDocument(roomId, title, content = "") {
+  const safeTitle = typeof title === "string" && title.trim() ? title.trim().slice(0, 255) : "untitled.txt";
+  const safeContent = typeof content === "string" ? content : "";
 
-  documents[index].content = content;
-  return documents[index];
+  const result = await pool.query(
+    `INSERT INTO documents (room_id, title, content, revision)
+     VALUES ($1, $2, $3, 0)
+     RETURNING id, room_id, title, content, revision, created_at, updated_at`,
+    [roomId, safeTitle, safeContent]
+  );
+  return mapDocumentRow(result.rows[0]);
 }
 
-export async function deleteDocumentByID(id) {
-  const index = documents.findIndex((doc) => doc.id === id);
-  if (index === -1) return false;
-  documents.splice(index, 1);
-  return true;
+export async function updateDocumentByID(id, content, revision = null) {
+  const result =
+    revision !== null
+      ? await pool.query(
+          `UPDATE documents
+           SET content = $2, revision = $3, updated_at = NOW()
+           WHERE id = $1
+           RETURNING id, room_id, title, content, revision, created_at, updated_at`,
+          [id, content, revision]
+        )
+      : await pool.query(
+          `UPDATE documents
+           SET content = $2, updated_at = NOW()
+           WHERE id = $1
+           RETURNING id, room_id, title, content, revision, created_at, updated_at`,
+          [id, content]
+        );
+  return mapDocumentRow(result.rows[0]);
+}
+
+export async function updateDocumentInRoom(roomId, docId, content) {
+  const result = await pool.query(
+    `UPDATE documents
+     SET content = $3, updated_at = NOW()
+     WHERE id = $1 AND room_id = $2
+     RETURNING id, room_id, title, content, revision, created_at, updated_at`,
+    [docId, roomId, content]
+  );
+  return mapDocumentRow(result.rows[0]);
+}
+
+export async function deleteDocumentInRoom(roomId, docId) {
+  const result = await pool.query(
+    `DELETE FROM documents
+     WHERE id = $1 AND room_id = $2`,
+    [docId, roomId]
+  );
+  return result.rowCount > 0;
 }

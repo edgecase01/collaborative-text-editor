@@ -1,10 +1,13 @@
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import ActivityBar from "./components/ActivityBar";
 import Sidebar from "./components/Sidebar";
+import HistoryPanel from "./components/HistoryPanel";
 import TabBar from "./components/TabBar";
 import Editor from "./components/Editor";
 import StatusBar from "./components/StatusBar";
 import ShareModal from "./components/ShareModal";
+import AuthModal from "./components/AuthModal";
+import AiChatPanel from "./components/AiChatPanel";
 import {
   computeOperations,
   applyOperations,
@@ -12,10 +15,19 @@ import {
   transformCursors
 } from "./utils/operation";
 
-const API_BASE = "http://localhost:3000/api/document";
-const WS_URL = "ws://localhost:3000";
+const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:3000";
+const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:3000";
+
+function updateUrl(roomCode, docId) {
+  const params = new URLSearchParams();
+  if (roomCode) params.set("room", roomCode);
+  if (docId !== null && docId !== undefined) params.set("doc", String(docId));
+  const query = params.toString();
+  window.history.replaceState(null, "", query ? `?${query}` : "/");
+}
 
 function App() {
+  const [roomCode, setRoomCode] = useState(null);
   const [documents, setDocuments] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [text, setText] = useState("");
@@ -25,6 +37,16 @@ function App() {
   const [revision, setRevision] = useState(0);
   const [peerCount, setPeerCount] = useState(1);
   const [isShareOpen, setIsShareOpen] = useState(false);
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [isAiOpen, setIsAiOpen] = useState(false);
+  const [aiMessages, setAiMessages] = useState([]);
+  const [activePanel, setActivePanel] = useState("explorer"); // "explorer" | "history"
+  const [user, setUser] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isLoadingRoom, setIsLoadingRoom] = useState(true);
+  const [roomError, setRoomError] = useState(null);
+  const [fallbackJoinCode, setFallbackJoinCode] = useState("");
   const [isDark, setIsDark] = useState(() => {
     return localStorage.getItem("theme") !== "light";
   });
@@ -41,16 +63,16 @@ function App() {
   );
 
   // OT Client State
-  // "SYNCHRONIZED" | "AWAITING_CONFIRM" | "AWAITING_WITH_BUFFER"
   const stateRef = useRef("SYNCHRONIZED");
   const revisionRef = useRef(0);
   const pendingOpsRef = useRef(null);
   const bufferOpsRef = useRef(null);
   const docTextRef = useRef("");
   const activeIdRef = useRef(null);
+  const roomCodeRef = useRef(null);
 
-  // Keep activeIdRef in sync
   activeIdRef.current = activeId;
+  roomCodeRef.current = roomCode;
 
   // Toggle Theme
   useEffect(() => {
@@ -77,66 +99,301 @@ function App() {
     setRevision(newRev);
   }
 
-  function sendOperations(docId, rev, ops) {
-    if (!socketRef.current || socketRef.current.readyState !== WebSocket.OPEN) {
-      return;
+  function sendWsMessage(type, payload) {
+    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify({ type, payload }));
     }
-    socketRef.current.send(
-      JSON.stringify({
-        type: "APPLY_OPERATION",
-        payload: {
-          documentId: docId,
-          clientId: clientIdRef.current,
-          revision: rev,
-          operations: ops
-        }
-      })
-    );
   }
 
-  // 1. Initial Fetch of Documents from API (honoring ?doc=X in URL)
+  function sendOperations(docId, rev, ops) {
+    sendWsMessage("APPLY_OPERATION", {
+      documentId: docId,
+      clientId: clientIdRef.current,
+      revision: rev,
+      operations: ops
+    });
+  }
+
+  const applyRoomData = useCallback((data, preferredDocId = null) => {
+    const nextRoomCode = data.roomCode;
+    const list = Array.isArray(data.documents) ? data.documents : [];
+
+    // Leave old document before switching rooms
+    if (activeIdRef.current !== null && roomCodeRef.current && roomCodeRef.current !== nextRoomCode) {
+      sendWsMessage("LEAVE_DOCUMENT", { documentId: activeIdRef.current });
+    }
+
+    let target = list[0] || null;
+    if (preferredDocId !== null) {
+      const matched = list.find((d) => String(d.id) === String(preferredDocId));
+      if (matched) target = matched;
+    }
+
+    setRoomCode(nextRoomCode);
+    roomCodeRef.current = nextRoomCode;
+    setDocuments(list);
+    setRoomError(null);
+    setPeerCount(1);
+
+    updateOtState("SYNCHRONIZED");
+    pendingOpsRef.current = null;
+    bufferOpsRef.current = null;
+
+    if (target) {
+      setActiveId(target.id);
+      activeIdRef.current = target.id;
+      const content = target.content || "";
+      docTextRef.current = content;
+      setText(content);
+      updateRevision(target.revision ?? 0);
+      updateUrl(nextRoomCode, target.id);
+
+      sendWsMessage("JOIN_DOCUMENT", {
+        roomCode: nextRoomCode,
+        documentId: target.id,
+        clientId: clientIdRef.current
+      });
+    } else {
+      setActiveId(null);
+      activeIdRef.current = null;
+      docTextRef.current = "";
+      setText("");
+      updateRevision(0);
+      updateUrl(nextRoomCode, null);
+
+      sendWsMessage("JOIN_ROOM", {
+        roomCode: nextRoomCode,
+        clientId: clientIdRef.current
+      });
+    }
+  }, []);
+
+  const fetchHistory = useCallback(async () => {
+    setIsLoadingHistory(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/history`, {
+        credentials: "include"
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setHistory(Array.isArray(data.rooms) ? data.rooms : []);
+      } else if (res.status === 401) {
+        setHistory([]);
+      }
+    } catch (err) {
+      console.error("Failed to fetch history:", err);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, []);
+
+  const createNewRoom = useCallback(async () => {
+    setIsLoadingRoom(true);
+    setRoomError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/rooms`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include"
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to create room");
+      }
+      const data = await res.json();
+      applyRoomData(data);
+    } catch (err) {
+      console.error("Failed to create room:", err);
+      setRoomError(err.message || "Unable to create a room right now.");
+    } finally {
+      setIsLoadingRoom(false);
+    }
+  }, [applyRoomData]);
+
+  const joinRoomByCode = useCallback(async (rawCode, preferredDocId = null) => {
+    const code = rawCode.trim().toUpperCase();
+    const res = await fetch(`${API_BASE}/api/rooms/${encodeURIComponent(code)}`, {
+      credentials: "include"
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `Room "${code}" not found`);
+    }
+    const data = await res.json();
+    applyRoomData(data, preferredDocId);
+    return data;
+  }, [applyRoomData]);
+
+  // 0. Restore Auth Session on Mount
   useEffect(() => {
-    async function loadDocuments() {
+    let isCancelled = false;
+    async function restoreSession() {
       try {
-        const res = await fetch(API_BASE);
-        if (res.ok) {
-          const list = await res.json();
-          setDocuments(list);
-          if (list.length > 0) {
-            const params = new URLSearchParams(window.location.search);
-            const docParam = params.get("doc");
-            let target = list[0];
-            if (docParam !== null) {
-              const matched = list.find((d) => String(d.id) === docParam);
-              if (matched) target = matched;
-            }
-
-            setActiveId(target.id);
-            activeIdRef.current = target.id;
-            docTextRef.current = target.content || "";
-            setText(target.content || "");
-            window.history.replaceState(null, "", `?doc=${target.id}`);
-
-            // Send initial JOIN_DOCUMENT if socket is already open
-            if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-              socketRef.current.send(
-                JSON.stringify({
-                  type: "JOIN_DOCUMENT",
-                  payload: {
-                    documentId: target.id,
-                    clientId: clientIdRef.current
-                  }
-                })
-              );
-            }
-          }
+        const res = await fetch(`${API_BASE}/api/auth/me`, {
+          credentials: "include"
+        });
+        if (!isCancelled && res.ok) {
+          const data = await res.json();
+          setUser(data.user || null);
         }
       } catch (err) {
-        console.error("Failed to load documents:", err);
+        console.error("Failed to restore session:", err);
       }
     }
-    loadDocuments();
+    restoreSession();
+    return () => {
+      isCancelled = true;
+    };
   }, []);
+
+  // Load history when signed in or switching to history panel
+  useEffect(() => {
+    if (user && activePanel === "history") {
+      fetchHistory();
+    }
+  }, [user, activePanel, roomCode, fetchHistory]);
+
+  // Load room AI conversation history when room changes
+  useEffect(() => {
+    if (!roomCode) {
+      setAiMessages([]);
+      return;
+    }
+    let isCancelled = false;
+    async function loadAiMessages() {
+      try {
+        const res = await fetch(`${API_BASE}/api/rooms/${encodeURIComponent(roomCode)}/ai/messages`, {
+          credentials: "include"
+        });
+        if (!isCancelled && res.ok) {
+          const data = await res.json();
+          setAiMessages(Array.isArray(data.messages) ? data.messages : []);
+        }
+      } catch (err) {
+        console.error("Failed to load AI messages:", err);
+      }
+    }
+    loadAiMessages();
+    return () => {
+      isCancelled = true;
+    };
+  }, [roomCode]);
+
+  async function handleAskAi(question, aiSettings) {
+    if (!roomCodeRef.current) return;
+    const headers = {
+      "Content-Type": "application/json",
+      "x-client-id": clientIdRef.current,
+      "x-ai-provider": aiSettings.provider,
+      "x-ai-api-key": aiSettings.apiKey
+    };
+    if (aiSettings.model && aiSettings.model.trim()) {
+      headers["x-ai-model"] = aiSettings.model.trim();
+    }
+
+    const res = await fetch(`${API_BASE}/api/rooms/${encodeURIComponent(roomCodeRef.current)}/ai/ask`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({ question })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || "AI request failed");
+    }
+
+    setAiMessages((prev) => {
+      const next = [...prev];
+      if (data.userMessage && !next.some((m) => m.id === data.userMessage.id)) {
+        next.push(data.userMessage);
+      }
+      if (data.assistantMessage && !next.some((m) => m.id === data.assistantMessage.id)) {
+        next.push({
+          ...data.assistantMessage,
+          sources: Array.isArray(data.sources) ? data.sources : []
+        });
+      }
+      return next;
+    });
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch(`${API_BASE}/api/auth/logout`, {
+        method: "POST",
+        credentials: "include"
+      });
+    } catch (err) {
+      console.error("Logout failed:", err);
+    } finally {
+      setUser(null);
+      setHistory([]);
+    }
+  }
+
+  async function handleRemoveHistoryRoom(targetRoomCode) {
+    try {
+      const res = await fetch(`${API_BASE}/api/history/${encodeURIComponent(targetRoomCode)}`, {
+        method: "DELETE",
+        credentials: "include"
+      });
+      if (res.ok) {
+        setHistory((prev) => prev.filter((item) => item.roomCode !== targetRoomCode));
+      }
+    } catch (err) {
+      console.error("Failed to remove room from history:", err);
+    }
+  }
+
+  async function handleSelectHistoryRoom(targetRoomCode) {
+    try {
+      await joinRoomByCode(targetRoomCode);
+      setActivePanel("explorer");
+    } catch (err) {
+      console.error("Failed to open saved room:", err);
+    }
+  }
+
+  function handleAuthSuccess(authenticatedUser) {
+    setUser(authenticatedUser);
+    fetchHistory();
+  }
+
+  // 1. Initial Room Bootstrapping (join ?room=CODE or instantly create one)
+  useEffect(() => {
+    let isCancelled = false;
+
+    async function bootstrapRoom() {
+      const params = new URLSearchParams(window.location.search);
+      const roomParam = params.get("room");
+      const docParam = params.get("doc");
+
+      if (roomParam) {
+        setIsLoadingRoom(true);
+        setRoomError(null);
+        try {
+          if (!isCancelled) {
+            await joinRoomByCode(roomParam, docParam);
+          }
+        } catch (err) {
+          if (!isCancelled) {
+            console.error("Failed to join room from URL:", err);
+            setRoomError(err.message || "Room not found");
+          }
+        } finally {
+          if (!isCancelled) setIsLoadingRoom(false);
+        }
+      } else if (!isCancelled) {
+        await createNewRoom();
+      }
+    }
+
+    bootstrapRoom();
+    return () => {
+      isCancelled = true;
+    };
+  }, [createNewRoom, joinRoomByCode]);
 
   // 2. WebSocket Connection Lifecycle with Clean Reconnect Guard
   useEffect(() => {
@@ -155,12 +412,23 @@ function App() {
           return;
         }
         setIsConnected(true);
-        if (activeIdRef.current !== null) {
+        if (roomCodeRef.current && activeIdRef.current !== null) {
           socket.send(
             JSON.stringify({
               type: "JOIN_DOCUMENT",
               payload: {
+                roomCode: roomCodeRef.current,
                 documentId: activeIdRef.current,
+                clientId: clientIdRef.current
+              }
+            })
+          );
+        } else if (roomCodeRef.current) {
+          socket.send(
+            JSON.stringify({
+              type: "JOIN_ROOM",
+              payload: {
+                roomCode: roomCodeRef.current,
                 clientId: clientIdRef.current
               }
             })
@@ -185,7 +453,86 @@ function App() {
           const data = JSON.parse(event.data);
           const { type, payload } = data;
 
-          // Ignore messages for other documents
+          if (type === "JOINED_ROOM" || type === "ROOM_PRESENCE") {
+            if (payload && payload.roomCode && payload.roomCode !== roomCodeRef.current) {
+              return;
+            }
+            if (payload && payload.peerCount !== undefined) {
+              setPeerCount(payload.peerCount);
+            }
+            return;
+          }
+
+          if (type === "DOCUMENT_CREATED") {
+            if (!payload || payload.roomCode !== roomCodeRef.current || !payload.document) {
+              return;
+            }
+            setDocuments((prev) => {
+              if (prev.some((d) => d.id === payload.document.id)) return prev;
+              return [...prev, payload.document];
+            });
+            return;
+          }
+
+          if (type === "DOCUMENT_DELETED") {
+            if (!payload || payload.roomCode !== roomCodeRef.current) {
+              return;
+            }
+            const deletedId = payload.documentId;
+            setDocuments((prev) => {
+              const remaining = prev.filter((d) => d.id !== deletedId);
+              if (deletedId === activeIdRef.current) {
+                const next = remaining[0] || null;
+                if (next) {
+                  setActiveId(next.id);
+                  activeIdRef.current = next.id;
+                  const nextContent = next.content || "";
+                  docTextRef.current = nextContent;
+                  setText(nextContent);
+                  updateRevision(next.revision ?? 0);
+                  updateOtState("SYNCHRONIZED");
+                  pendingOpsRef.current = null;
+                  bufferOpsRef.current = null;
+                  updateUrl(roomCodeRef.current, next.id);
+                  sendWsMessage("JOIN_DOCUMENT", {
+                    roomCode: roomCodeRef.current,
+                    documentId: next.id,
+                    clientId: clientIdRef.current
+                  });
+                } else {
+                  setActiveId(null);
+                  activeIdRef.current = null;
+                  docTextRef.current = "";
+                  setText("");
+                  updateRevision(0);
+                  updateUrl(roomCodeRef.current, null);
+                }
+              }
+              return remaining;
+            });
+            return;
+          }
+
+          if (type === "AI_MESSAGE_CREATED") {
+            if (!payload || payload.roomCode !== roomCodeRef.current || !payload.message) {
+              return;
+            }
+            setAiMessages((prev) => {
+              if (prev.some((m) => m.id === payload.message.id)) return prev;
+              const entry = payload.sources
+                ? { ...payload.message, sources: payload.sources }
+                : payload.message;
+              return [...prev, entry];
+            });
+            return;
+          }
+
+          if (type === "ERROR") {
+            console.error("WebSocket server error:", payload);
+            return;
+          }
+
+          // Ignore document-scoped messages for other documents
           if (payload && payload.documentId !== undefined && payload.documentId !== activeIdRef.current) {
             return;
           }
@@ -201,10 +548,6 @@ function App() {
             pendingOpsRef.current = null;
             bufferOpsRef.current = null;
             setText(content);
-          } else if (type === "ROOM_PRESENCE") {
-            if (payload.peerCount !== undefined) {
-              setPeerCount(payload.peerCount);
-            }
           } else if (type === "OPERATION_ACK") {
             updateRevision(payload.revision);
 
@@ -219,7 +562,6 @@ function App() {
               sendOperations(activeIdRef.current, revisionRef.current, nextOps);
             }
           } else if (type === "OPERATION_APPLIED") {
-            // CRITICAL: Ignore operations broadcasted by ourselves to prevent double-inserting
             if (payload.clientId && payload.clientId === clientIdRef.current) {
               return;
             }
@@ -247,7 +589,6 @@ function App() {
               opsToApply = remotePrime2;
             }
 
-            // Calculate updated cursor position before applying
             if (textareaRef.current) {
               const start = textareaRef.current.selectionStart;
               const end = textareaRef.current.selectionEnd;
@@ -286,25 +627,17 @@ function App() {
   function handleSelectDocument(newId) {
     if (newId === activeId) return;
 
-    // Leave current document room
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN && activeId !== null) {
-      socketRef.current.send(
-        JSON.stringify({
-          type: "LEAVE_DOCUMENT",
-          payload: { documentId: activeId }
-        })
-      );
+    if (activeId !== null) {
+      sendWsMessage("LEAVE_DOCUMENT", { documentId: activeId });
     }
 
     const selectedDoc = documents.find((d) => d.id === newId);
     setActiveId(newId);
     activeIdRef.current = newId;
-    window.history.replaceState(null, "", `?doc=${newId}`);
+    updateUrl(roomCodeRef.current, newId);
 
-    // Reset OT state for the new document
     updateOtState("SYNCHRONIZED");
-    updateRevision(0);
-    setPeerCount(1);
+    updateRevision(selectedDoc ? selectedDoc.revision ?? 0 : 0);
     pendingOpsRef.current = null;
     bufferOpsRef.current = null;
 
@@ -312,31 +645,30 @@ function App() {
     docTextRef.current = initialContent;
     setText(initialContent);
 
-    // Join new document room
-    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-      socketRef.current.send(
-        JSON.stringify({
-          type: "JOIN_DOCUMENT",
-          payload: {
-            documentId: newId,
-            clientId: clientIdRef.current
-          }
-        })
-      );
+    if (roomCodeRef.current) {
+      sendWsMessage("JOIN_DOCUMENT", {
+        roomCode: roomCodeRef.current,
+        documentId: newId,
+        clientId: clientIdRef.current
+      });
     }
   }
 
-  // 4. Create New Document
+  // 4. Create New Document in Room
   async function handleCreateDocument(title) {
+    if (!roomCodeRef.current) return;
     try {
-      const res = await fetch(API_BASE, {
+      const res = await fetch(`${API_BASE}/api/rooms/${roomCodeRef.current}/documents`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-client-id": clientIdRef.current
+        },
         body: JSON.stringify({ title, content: "" })
       });
       if (res.ok) {
         const newDoc = await res.json();
-        setDocuments((prev) => [...prev, newDoc]);
+        setDocuments((prev) => (prev.some((d) => d.id === newDoc.id) ? prev : [...prev, newDoc]));
         handleSelectDocument(newDoc.id);
       }
     } catch (err) {
@@ -344,10 +676,14 @@ function App() {
     }
   }
 
-  // 5. Delete Document
+  // 5. Delete Document in Room
   async function handleDeleteDocument(id) {
+    if (!roomCodeRef.current) return;
     try {
-      const res = await fetch(`${API_BASE}/${id}`, { method: "DELETE" });
+      const res = await fetch(`${API_BASE}/api/rooms/${roomCodeRef.current}/documents/${id}`, {
+        method: "DELETE",
+        headers: { "x-client-id": clientIdRef.current }
+      });
       if (res.ok) {
         const remaining = documents.filter((d) => d.id !== id);
         setDocuments(remaining);
@@ -362,7 +698,6 @@ function App() {
 
   // 6. Local Edit Handler (OT Client State Machine)
   function handleTextChange(newText) {
-    // Normalize line endings to standard \n
     const cleanText = newText.replace(/\r\n/g, "\n");
     const oldText = docTextRef.current;
     if (cleanText === oldText) return;
@@ -370,16 +705,13 @@ function App() {
     const ops = computeOperations(oldText, cleanText);
     if (ops.length === 0) return;
 
-    // Update local state immediately
     docTextRef.current = cleanText;
     setText(cleanText);
 
-    // Update in-memory document in sidebar list
     setDocuments((prev) =>
       prev.map((d) => (d.id === activeId ? { ...d, content: cleanText } : d))
     );
 
-    // OT state transitions
     if (stateRef.current === "SYNCHRONIZED") {
       updateOtState("AWAITING_CONFIRM");
       pendingOpsRef.current = ops;
@@ -392,19 +724,99 @@ function App() {
     }
   }
 
+  async function handleFallbackJoin(e) {
+    e.preventDefault();
+    const cleaned = fallbackJoinCode.trim().toUpperCase();
+    if (!cleaned) return;
+    setIsLoadingRoom(true);
+    setRoomError(null);
+    try {
+      await joinRoomByCode(cleaned);
+      setFallbackJoinCode("");
+    } catch (err) {
+      setRoomError(err.message || "Room not found");
+    } finally {
+      setIsLoadingRoom(false);
+    }
+  }
+
   const activeDocument = documents.find((d) => d.id === activeId);
+
+  if (isLoadingRoom && !roomCode) {
+    return (
+      <div className="room-state-screen">
+        <div className="room-state-card">
+          <h2>Setting up your room...</h2>
+          <p className="modal-hint">Creating a collaborative workspace for you.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (roomError && !roomCode) {
+    return (
+      <div className="room-state-screen">
+        <div className="room-state-card">
+          <h2>Couldn&apos;t open room</h2>
+          <p className="inline-error">{roomError}</p>
+          <button type="button" className="copy-btn full-width-btn" onClick={createNewRoom}>
+            Create New Room
+          </button>
+          <form className="share-field-group" onSubmit={handleFallbackJoin}>
+            <label className="share-label" htmlFor="fallback-join-input">
+              Or join by room code
+            </label>
+            <div className="share-input-wrapper">
+              <input
+                id="fallback-join-input"
+                type="text"
+                className="share-input"
+                placeholder="Enter 8-char code"
+                value={fallbackJoinCode}
+                onChange={(e) => setFallbackJoinCode(e.target.value.toUpperCase())}
+                maxLength={16}
+              />
+              <button type="submit" className="copy-btn">
+                Join
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">
-      <ActivityBar isDark={isDark} onToggleTheme={() => setIsDark((d) => !d)} />
-
-      <Sidebar
-        documents={documents}
-        activeDocumentId={activeId}
-        onSelectDocument={handleSelectDocument}
-        onCreateDocument={handleCreateDocument}
-        onDeleteDocument={handleDeleteDocument}
+      <ActivityBar
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        activePanel={activePanel}
+        onSelectPanel={setActivePanel}
+        user={user}
+        onOpenAuth={() => setIsAuthOpen(true)}
       />
+
+      {activePanel === "history" ? (
+        <HistoryPanel
+          user={user}
+          history={history}
+          isLoading={isLoadingHistory}
+          activeRoomCode={roomCode}
+          onSelectRoom={handleSelectHistoryRoom}
+          onRemoveRoom={handleRemoveHistoryRoom}
+          onOpenAuth={() => setIsAuthOpen(true)}
+          onLogout={handleLogout}
+        />
+      ) : (
+        <Sidebar
+          documents={documents}
+          activeDocumentId={activeId}
+          onSelectDocument={handleSelectDocument}
+          onCreateDocument={handleCreateDocument}
+          onDeleteDocument={handleDeleteDocument}
+        />
+      )}
 
       <main className="editor-workspace">
         <TabBar
@@ -413,6 +825,8 @@ function App() {
           isConnected={isConnected}
           peerCount={peerCount}
           onOpenShare={() => setIsShareOpen(true)}
+          isAiOpen={isAiOpen}
+          onToggleAi={() => setIsAiOpen((open) => !open)}
         />
 
         <Editor
@@ -433,12 +847,30 @@ function App() {
         />
       </main>
 
+      <AiChatPanel
+        isOpen={isAiOpen}
+        onClose={() => setIsAiOpen(false)}
+        roomCode={roomCode}
+        messages={aiMessages}
+        onAsk={handleAskAi}
+        onSelectDocument={handleSelectDocument}
+      />
+
       <ShareModal
         isOpen={isShareOpen}
         onClose={() => setIsShareOpen(false)}
-        documentId={activeId}
+        roomCode={roomCode}
         documentTitle={activeDocument ? activeDocument.title : ""}
         peerCount={peerCount}
+        onJoinRoom={(code) => joinRoomByCode(code)}
+      />
+
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        roomCode={roomCode}
+        onAuthSuccess={handleAuthSuccess}
+        apiBase={API_BASE}
       />
     </div>
   );

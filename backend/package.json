@@ -3,8 +3,13 @@
   "version": "1.0.0",
   "type": "module",
   "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "dev": "nodemon src/index.js",
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "db:migrate": "node config/initDb.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -15,9 +20,15 @@
     "@huggingface/transformers": "^4.3.2",
     "@langchain/core": "^1.5.1",
     "@langchain/textsplitters": "^1.0.2",
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
     "nodemon": "^3.1.14",
+    "pg": "^8.23.1",
     "ws": "^8.21.3"
   },
   "devDependencies": {
