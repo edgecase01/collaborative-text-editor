@@ -2,6 +2,7 @@ import { WebSocket } from "ws";
 import * as roomManager from "./roomManager.js";
 import * as documentServices from "../services/documentService.js";
 import * as roomService from "../services/roomService.js";
+import { scheduleIndex } from "../services/rag/indexingQueue.js";
 import { applyOperations, transformOps, computeOperations } from "./operation.js";
 
 // In-memory active document state: Map<documentId, { documentId, roomId, roomCode, title, content, revision, history, saveTimer, dirty }>
@@ -29,6 +30,7 @@ async function flushDocumentSave(documentId) {
 
   try {
     await documentServices.updateDocument(documentId, contentSnapshot, revisionSnapshot);
+    scheduleIndex(documentId);
   } catch (err) {
     activeDoc.dirty = true;
     console.error(`Failed to persist document ${documentId}:`, err);

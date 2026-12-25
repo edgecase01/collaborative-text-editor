@@ -2,6 +2,7 @@ import * as documentService from "../services/documentService.js";
 import * as roomService from "../services/roomService.js";
 import * as roomManager from "../websocket/roomManager.js";
 import * as documentManager from "../websocket/documentManager.js";
+import { scheduleIndex, cancelIndex } from "../services/rag/indexingQueue.js";
 
 export async function getAllDocuments(req, res) {
   const docs = await documentService.getDocumentsForRoom(req.params.roomCode);
@@ -17,6 +18,9 @@ export async function createDocument(req, res) {
   const { title, content } = req.body || {};
   const roomCode = roomService.normalizeRoomCode(req.params.roomCode);
   const newDoc = await documentService.createDocumentInRoom(roomCode, title, content);
+  if (newDoc.content && newDoc.content.trim()) {
+    scheduleIndex(newDoc.id);
+  }
 
   const clientId = req.get("x-client-id") || null;
   roomManager.broadcastToRoom(roomCode, "DOCUMENT_CREATED", { roomCode, document: newDoc }, clientId);
@@ -35,6 +39,7 @@ export async function deleteDocument(req, res) {
   const docId = Number(req.params.id);
   const result = await documentService.deleteDocumentInRoom(roomCode, docId);
 
+  cancelIndex(docId);
   await documentManager.evictDocument(docId);
   const clientId = req.get("x-client-id") || null;
   roomManager.broadcastToRoom(roomCode, "DOCUMENT_DELETED", { roomCode, documentId: docId }, clientId);
