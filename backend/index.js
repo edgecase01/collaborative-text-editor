@@ -8,12 +8,15 @@ import roomRouter from "./routes/roomRouter.js";
 import historyRouter from "./routes/historyRouter.js";
 import errorHandler from "./middleware/errorHandler.js";
 import { attachUser } from "./middleware/authMiddleware.js";
-import { apiLimiter, authLimiter } from "./middleware/rateLimiters.js";
+import { apiLimiter, authLimiter, initRateLimiters } from "./middleware/rateLimiters.js";
 import { assertAuthConfig } from "./config/auth.js";
 import pool, { checkDbConnection } from "./config/db.js";
+import { connectRedis, closeRedis } from "./config/redis.js";
 import { initWebSocketServer } from "./websocket/websocketServer.js";
 
 assertAuthConfig();
+await connectRedis();
+initRateLimiters();
 
 const app = express();
 const server = http.createServer(app);
@@ -79,6 +82,7 @@ function shutdown(signal) {
   wss.close(() => {
     server.close(async () => {
       try {
+        await closeRedis();
         await pool.end();
       } finally {
         process.exit(0);
